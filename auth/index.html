@@ -31,6 +31,9 @@
            background: var(--teal); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: 0.6; cursor: default; }
   .error { color: #B3412F; font-size: 15px; margin-top: 14px; text-align: center; }
+  .meter { display: flex; gap: 4px; margin-top: 10px; }
+  .meter span { flex: 1; height: 5px; border-radius: 3px; background: #E7E4D8; transition: background 0.2s; }
+  .advice { font-size: 13px; line-height: 1.45; margin-top: 6px; color: var(--text2); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -44,6 +47,8 @@
   <form id="reset" hidden>
     <label for="password">New password</label>
     <input id="password" type="password" autocomplete="new-password" minlength="6" required>
+    <div class="meter" id="meter"><span></span><span></span><span></span></div>
+    <p class="advice" id="advice"></p>
     <label for="confirm">Type it again</label>
     <input id="confirm" type="password" autocomplete="new-password" minlength="6" required>
     <button id="save" type="submit">Save new password</button>
@@ -97,25 +102,6 @@
     return;
   }
 
-  // Password reset. On a phone the token goes to the app, which opens on its
-  // own new-password screen. Anywhere else the new password is set right here.
-  //
-  // Never hand a session from this page to a phone: anyone can request a
-  // reset for someone else's address, so whoever clicks the link must be the
-  // one who ends up with the new password.
-  if (type === "recovery") {
-    if (onPhone) {
-      var appLink = "siao://auth-callback?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery";
-      show("🔑", "Opening siao…",
-        ["siao will open straight to the screen for choosing a new password."],
-        "Reset password in siao", appLink);
-      location.href = appLink;
-    } else {
-      showResetForm();
-    }
-    return;
-  }
-
   function api(path, method, body, accessToken) {
     var headers = { "apikey": SUPABASE_KEY, "Content-Type": "application/json" };
     if (accessToken) headers["Authorization"] = "Bearer " + accessToken;
@@ -128,13 +114,98 @@
     });
   }
 
+  // ---- Password strength: the same rules as PasswordStrength.swift in the app.
+
+  var COMMON = ["password", "passw0rd", "qwerty", "123456", "12345678", "abc123", "111111",
+    "letmein", "iloveyou", "welcome", "admin", "monkey", "dragon", "sunshine",
+    "princess", "football", "baseball", "siao", "lockin", "lockedin"];
+
+  var RATINGS = {
+    empty:  { segments: 0, color: "#767B70",
+              text: "Tip: three random words, like river-copper-orbit, make a strong password that's easy to remember." },
+    weak:   { segments: 1, color: "#C0392B", text: "Too weak. Try three random words, like river-copper-orbit." },
+    okay:   { segments: 2, color: "#E08A1E", text: "Okay. Make it a bit longer to make it strong." },
+    strong: { segments: 3, color: "#2E9E5B", text: "Strong password." },
+    leaked: { segments: 1, color: "#C0392B",
+              text: "This password has shown up in a data leak, so it can't be used. Pick a different one." }
+  };
+
+  function rate(password) {
+    if (!password) return "empty";
+    var lower = password.toLowerCase();
+    var chars = Array.from(lower);
+    var easy = COMMON.some(function (word) { return lower.indexOf(word) !== -1; }) ||
+      new Set(chars).size <= 2 ||
+      chars.every(function (c, i) { return i === 0 || c.codePointAt(0) === chars[i - 1].codePointAt(0) + 1; });
+    if (chars.length < 8 || easy) return "weak";
+
+    var classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/]
+      .filter(function (re) { return re.test(password); }).length;
+    if (chars.length >= 14 || (chars.length >= 10 && classes >= 3)) {
+      // "Summer2024!" has three kinds of character and is still one of the
+      // first things anyone tries.
+      if (/^[A-Za-z][a-z]+[0-9]{1,4}[^A-Za-z0-9]?$/.test(password)) return "okay";
+      return "strong";
+    }
+    return "okay";
+  }
+
+  // Have I Been Pwned, the list Supabase checks: only the first 5 characters
+  // of the password's SHA-1 hash are sent, never the password.
+  function isLeaked(password) {
+    var bytes = new TextEncoder().encode(password);
+    return crypto.subtle.digest("SHA-1", bytes).then(function (buffer) {
+      var hash = Array.from(new Uint8Array(buffer)).map(function (b) {
+        return b.toString(16).padStart(2, "0");
+      }).join("").toUpperCase();
+      return fetch("https://api.pwnedpasswords.com/range/" + hash.slice(0, 5), {
+        headers: { "Add-Padding": "true" }
+      }).then(function (response) { return response.ok ? response.text() : ""; })
+        .then(function (body) {
+          return body.split("\n").some(function (line) {
+            var parts = line.trim().split(":");
+            return parts[0] === hash.slice(5) && parseInt(parts[1], 10) > 0;
+          });
+        });
+    }).catch(function () { return false; });  // the server checks again anyway
+  }
+
   function showResetForm() {
     show("🔑", "Choose a new siao password", []);
     var form = document.getElementById("reset");
     var error = document.getElementById("error");
     var save = document.getElementById("save");
+    var input = document.getElementById("password");
+    var segments = document.querySelectorAll("#meter span");
+    var advice = document.getElementById("advice");
+    var leaked = false;
+    var checkTimer = null;
     form.hidden = false;
-    document.getElementById("password").focus();
+    input.focus();
+
+    function paint() {
+      var rating = RATINGS[leaked ? "leaked" : rate(input.value)];
+      segments.forEach(function (segment, index) {
+        segment.style.background = index < rating.segments ? rating.color : "";
+      });
+      advice.textContent = rating.text;
+      advice.style.color = rating.color;
+      save.disabled = leaked;
+    }
+
+    input.addEventListener("input", function () {
+      leaked = false;
+      paint();
+      clearTimeout(checkTimer);
+      var typed = input.value;
+      if (typed.length < 6) return;
+      checkTimer = setTimeout(function () {
+        isLeaked(typed).then(function (result) {
+          if (input.value === typed) { leaked = result; paint(); }
+        });
+      }, 500);
+    });
+    paint();
 
     // The link works once. It is spent only when Save is pressed, and the
     // session it buys is kept so a rejected password can be retried.
@@ -194,6 +265,25 @@
         }
       });
     });
+  }
+
+  // Password reset. On a phone the token goes to the app, which opens on its
+  // own new-password screen. Anywhere else the new password is set right here.
+  //
+  // Never hand a session from this page to a phone: anyone can request a
+  // reset for someone else's address, so whoever clicks the link must be the
+  // one who ends up with the new password.
+  if (type === "recovery") {
+    if (onPhone) {
+      var appLink = "siao://auth-callback?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery";
+      show("🔑", "Opening siao…",
+        ["siao will open straight to the screen for choosing a new password."],
+        "Reset password in siao", appLink);
+      location.href = appLink;
+    } else {
+      showResetForm();
+    }
+    return;
   }
 
   // Confirming a new account works from any device: verify right here.
