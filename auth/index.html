@@ -22,6 +22,15 @@
   .button { display: inline-block; margin-top: 24px; padding: 14px 28px; border-radius: 14px;
             background: var(--teal); color: #fff; font-weight: 600; text-decoration: none; }
   .button:active { background: var(--teal-deep); }
+  form { margin-top: 24px; text-align: left; }
+  label { display: block; font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+  input { width: 100%; font: inherit; padding: 12px 14px; border: 1px solid #CFD6D2;
+          border-radius: 12px; }
+  input:focus { outline: 2px solid var(--teal); border-color: transparent; }
+  button { width: 100%; margin-top: 22px; padding: 14px; border: 0; border-radius: 14px;
+           background: var(--teal); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .error { color: #B3412F; font-size: 15px; margin-top: 14px; text-align: center; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -32,6 +41,14 @@
   <h1 id="title">One moment…</h1>
   <div id="body"></div>
   <a class="button" id="button" hidden>Open siao</a>
+  <form id="reset" hidden>
+    <label for="password">New password</label>
+    <input id="password" type="password" autocomplete="new-password" minlength="6" required>
+    <label for="confirm">Type it again</label>
+    <input id="confirm" type="password" autocomplete="new-password" minlength="6" required>
+    <button id="save" type="submit">Save new password</button>
+    <p class="error" id="error" hidden></p>
+  </form>
 </main>
 
 <noscript><p>Turn on JavaScript to finish, or open this link on your iPhone.</p></noscript>
@@ -80,8 +97,12 @@
     return;
   }
 
-  // Password reset: the new password is set inside the app, so the token has
-  // to reach the app. Using it here would spend it on this browser instead.
+  // Password reset. On a phone the token goes to the app, which opens on its
+  // own new-password screen. Anywhere else the new password is set right here.
+  //
+  // Never hand a session from this page to a phone: anyone can request a
+  // reset for someone else's address, so whoever clicks the link must be the
+  // one who ends up with the new password.
   if (type === "recovery") {
     if (onPhone) {
       var appLink = "siao://auth-callback?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery";
@@ -90,11 +111,89 @@
         "Reset password in siao", appLink);
       location.href = appLink;
     } else {
-      show("📱", "Continue resetting your siao password on your phone",
-        ["Open this same email on your iPhone and tap the link there. siao will open straight to the screen for choosing a new password.",
-         "Nothing has changed yet: your old password still works until you set a new one."]);
+      showResetForm();
     }
     return;
+  }
+
+  function api(path, method, body, accessToken) {
+    var headers = { "apikey": SUPABASE_KEY, "Content-Type": "application/json" };
+    if (accessToken) headers["Authorization"] = "Bearer " + accessToken;
+    return fetch(SUPABASE_URL + "/auth/v1/" + path, {
+      method: method, headers: headers, body: body ? JSON.stringify(body) : undefined
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        return { ok: response.ok, data: data };
+      });
+    });
+  }
+
+  function showResetForm() {
+    show("🔑", "Choose a new siao password", []);
+    var form = document.getElementById("reset");
+    var error = document.getElementById("error");
+    var save = document.getElementById("save");
+    form.hidden = false;
+    document.getElementById("password").focus();
+
+    // The link works once. It is spent only when Save is pressed, and the
+    // session it buys is kept so a rejected password can be retried.
+    var accessToken = null;
+
+    function fail(message) {
+      error.textContent = message;
+      error.hidden = false;
+      save.disabled = false;
+      save.textContent = "Save new password";
+    }
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var password = document.getElementById("password").value;
+      if (password !== document.getElementById("confirm").value) {
+        fail("Those two passwords don't match.");
+        return;
+      }
+      error.hidden = true;
+      save.disabled = true;
+      save.textContent = "Saving…";
+
+      var session = accessToken
+        ? Promise.resolve(accessToken)
+        : api("verify", "POST", { type: "recovery", token_hash: tokenHash }).then(function (result) {
+            if (!result.ok || !result.data.access_token) throw "expired";
+            return (accessToken = result.data.access_token);
+          });
+
+      session.then(function (token) {
+        return api("user", "PUT", { password: password }, token);
+      }).then(function (result) {
+        if (!result.ok) {
+          var code = result.data.error_code || result.data.code || "";
+          if (code === "weak_password") {
+            fail("That password is too common or has shown up in a data leak. Please pick a different one.");
+          } else if (code === "same_password") {
+            fail("That's your current password. Pick a new one, or just sign in with it.");
+          } else {
+            fail(result.data.msg || result.data.message || "That password didn't work. Try a different one.");
+          }
+          return;
+        }
+        // Done with this browser's session; the phone signs in fresh.
+        api("logout?scope=local", "POST", null, accessToken);
+        form.hidden = true;
+        show("✅", "Password changed",
+          ["Open siao on your phone and sign in with your new password."]);
+      }).catch(function (reason) {
+        if (reason === "expired") {
+          form.hidden = true;
+          show("⏳", "This link was already used or has expired",
+            ["Open siao, tap Forgot password, and we'll send you a new link."]);
+        } else {
+          fail("Couldn't reach siao. Check your internet connection and try again.");
+        }
+      });
+    });
   }
 
   // Confirming a new account works from any device: verify right here.
