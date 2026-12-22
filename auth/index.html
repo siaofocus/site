@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>siao</title>
+<style>
+  :root { --teal: #3E8077; --teal-deep: #2C5F58; --text: #1F2421; --text2: #5C6660; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         color: var(--text); min-height: 100vh; display: flex; flex-direction: column;
+         align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  main { max-width: 420px; }
+  .icon { font-size: 44px; margin-bottom: 14px; }
+  .wordmark { font-family: Georgia, "Times New Roman", serif; font-weight: 900;
+              font-size: 28px; letter-spacing: -1px; color: var(--teal-deep); margin-bottom: 20px; }
+  h1 { font-size: 26px; line-height: 1.25; margin-bottom: 12px; }
+  p { color: var(--text2); }
+  p + p { margin-top: 10px; }
+  .button { display: inline-block; margin-top: 24px; padding: 14px 28px; border-radius: 14px;
+            background: var(--teal); color: #fff; font-weight: 600; text-decoration: none; }
+  .button:active { background: var(--teal-deep); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="wordmark">siao</div>
+  <div class="icon" id="icon">🔒</div>
+  <h1 id="title">One moment…</h1>
+  <div id="body"></div>
+  <a class="button" id="button" hidden>Open siao</a>
+</main>
+
+<noscript><p>Turn on JavaScript to finish, or open this link on your iPhone.</p></noscript>
+
+<script>
+// Confirmation and password-reset emails link here, not straight to the app:
+// a siao:// link opened on a computer goes nowhere and leaves a blank page.
+//
+//   ?token_hash=…&type=signup    confirm a new account (any device)
+//   ?token_hash=…&type=recovery  reset a password (must finish in the app)
+(function () {
+  var SUPABASE_URL = "https://qjrrmxpdbcmtclkwppve.supabase.co";
+  // The publishable key: public by design, the same one shipped in the app.
+  var SUPABASE_KEY = "sb_publishable_F0w6CS9beGmfU0-5ic_4rw_EDOwvIO-";
+
+  var params = new URLSearchParams(location.search);
+  var tokenHash = params.get("token_hash");
+  var type = params.get("type");
+  // Keep the token out of the address bar, history and any later refresh.
+  history.replaceState(null, "", location.pathname);
+
+  var onPhone = /iPhone|iPod|iPad/.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+  function show(icon, title, paragraphs, buttonText, buttonHref) {
+    document.getElementById("icon").textContent = icon;
+    document.getElementById("title").textContent = title;
+    var body = document.getElementById("body");
+    body.innerHTML = "";
+    paragraphs.forEach(function (text) {
+      var p = document.createElement("p");
+      p.textContent = text;
+      body.appendChild(p);
+    });
+    var button = document.getElementById("button");
+    button.hidden = !buttonText;
+    if (buttonText) {
+      button.textContent = buttonText;
+      button.href = buttonHref;
+    }
+  }
+
+  if (!tokenHash || (type !== "recovery" && type !== "signup" && type !== "email")) {
+    show("🤔", "This link looks incomplete",
+      ["Try tapping the link in your email again. If that doesn't work, ask siao to send a new one."]);
+    return;
+  }
+
+  // Password reset: the new password is set inside the app, so the token has
+  // to reach the app. Using it here would spend it on this browser instead.
+  if (type === "recovery") {
+    if (onPhone) {
+      var appLink = "siao://auth-callback?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery";
+      show("🔑", "Opening siao…",
+        ["siao will open straight to the screen for choosing a new password."],
+        "Reset password in siao", appLink);
+      location.href = appLink;
+    } else {
+      show("📱", "Continue resetting your siao password on your phone",
+        ["Open this same email on your iPhone and tap the link there. siao will open straight to the screen for choosing a new password.",
+         "Nothing has changed yet: your old password still works until you set a new one."]);
+    }
+    return;
+  }
+
+  // Confirming a new account works from any device: verify right here.
+  fetch(SUPABASE_URL + "/auth/v1/verify", {
+    method: "POST",
+    headers: { "apikey": SUPABASE_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ type: type, token_hash: tokenHash })
+  }).then(function (response) {
+    if (response.ok) {
+      if (onPhone) {
+        show("✅", "siao account verified",
+          ["Head back to siao to pick your username."],
+          "Open siao", "siao://");
+      } else {
+        show("✅", "siao account verified",
+          ["Go back to siao on your phone to pick your username. It signs you in by itself within a few seconds.",
+           "If siao was closed, open it and sign in with your email and password."]);
+      }
+    } else {
+      show("⏳", "This link was already used or has expired",
+        ["If you tapped it before, your account is already verified: sign in to siao with your email and password.",
+         "Otherwise, open siao and tap Resend to get a new link."],
+        onPhone ? "Open siao" : null, "siao://");
+    }
+  }).catch(function () {
+    show("📶", "Couldn't reach siao",
+      ["Check your internet connection, then tap the link in your email again."]);
+  });
+})();
+</script>
+</body>
+</html>
